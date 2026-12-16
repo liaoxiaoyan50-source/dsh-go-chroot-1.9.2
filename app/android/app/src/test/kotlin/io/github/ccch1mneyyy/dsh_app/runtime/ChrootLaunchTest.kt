@@ -47,6 +47,8 @@ class ChrootLaunchTest {
         assertTrue(script.contains("\"\$ROOT/sys/fs/selinux\""))
         assertTrue(script.contains("'$root/var/lib/dsh-app/shm'"))
         assertTrue(script.contains("\"\$ROOT/dev/shm\""))
+        // Shared /data/local/tmp at its host path, like Eta's chroot.
+        assertTrue(script.contains("-o bind /data/local/tmp \"\$ROOT/data/local/tmp\""))
         assertTrue(script.contains("'/system'"))
         assertTrue(script.contains("\"\$ROOT/system\""))
         assertTrue(script.contains("'/apex'"))

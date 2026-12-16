@@ -114,6 +114,11 @@ object ChrootLaunch {
             append("\$MNT -t proc proc \"\$ROOT/proc\" || exit 125; ")
             append("\$MNT -o rbind /dev \"\$ROOT/dev\" || exit 125; ")
             append("\$MNT -o rbind /sys \"\$ROOT/sys\" 2>/dev/null || true; ")
+            // Shared /data/local/tmp, as Eta's chroot does: the guest can reach it at its
+            // host path (the dsh runtime itself does not use it).
+            append("if [ -d /data/local/tmp ]; then ")
+            append("mkdir -p \"\$ROOT/data/local/tmp\" && ")
+            append("\$MNT -o bind /data/local/tmp \"\$ROOT/data/local/tmp\" || exit 125; fi; ")
             // Fixed runtime binds: the empty dir masks Android's selinuxfs; the rootfs shm
             // dir is the guest's /dev/shm; /system and /apex are the font/data trees.
             binds.forEach { (host, guest) ->
