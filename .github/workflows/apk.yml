@@ -1,0 +1,202 @@
+# Builds an installable arm64 (or x64) APK on a GitHub-hosted runner, without
+# the self-hosted release runner: builds the bundled runtime, builds
+# libtawcroot.so from the pinned tawc commit, then runs tooling/build-apk.sh.
+#
+# The licensed companion pack is not in the repository, so this build passes
+# --no-companion. Without repository signing secrets the release APK is signed
+# with the debug key (see README: it cannot replace an official release build
+# signed with a different key); set ANDROID_KEYSTORE_BASE64,
+# ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD in
+# repository secrets to sign with your own key.
+#
+# Manual: Actions -> APK -> Run workflow.
+name: APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version name without a leading v (default: app/pubspec.yaml)"
+        required: false
+        default: ''
+        type: string
+      flavor:
+        description: Target ABI
+        required: false
+        default: arm64
+        type: choice
+        options:
+          - arm64
+          - x64
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apk-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  FLUTTER_VERSION: 3.47.7
+  NODE_VERSION: 24.22.3
+  TZ: Asia/Shanghai
+  DSH_MAVEN_MIRRORS: 0 # The Aliyun mirrors are slow and unreliable from a US runner.
+
+jobs:
+  apk:
+    name: Build the APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Cache pub packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.pub-cache
+          key: pub-cache-${{ runner.os }}-${{ runner.arch }}-${{ env.FLUTTER_VERSION }}-${{ hashFiles('app/pubspec.lock', 'packages/*/pubspec.lock') }}
+          restore-keys: |
+            pub-cache-${{ runner.os }}-${{ runner.arch }}-${{ env.FLUTTER_VERSION }}-
+
+      - name: Install host tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends gpgv zstd file unzip xz-utils
+
+      - name: Install Android SDK packages
+        run: |
+          sdk="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          ndk=$(python3 -c 'import json; print(json.load(open("runtime/tawcroot/source.json"))["ndkVersion"])')
+          yes | "$sdk/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk" --licenses >/dev/null || true
+          "$sdk/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk" \
+            "platforms;android-36" "build-tools;36.0.0" "ndk;$ndk"
+
+      - name: Use the official Gradle distribution
+        run: |
+          # gradle-wrapper.properties points at a Tencent mirror; GitHub-hosted runners
+          # reach services.gradle.org directly. The wrapper files are gitignored and
+          # injected by Flutter from its cache, so only the URL needs changing here.
+          sed -i 's#^distributionUrl=.*#distributionUrl=https\\://services.gradle.org/distributions/gradle-9.3.1-all.zip#' \
+            app/android/gradle/wrapper/gradle-wrapper.properties
+
+      - name: Restore the runtime download cache
+        id: runtime-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: runtime/.cache
+          key: runtime-downloads-v1-${{ hashFiles('runtime/build-runtime.sh', 'runtime/locks/**') }}
+          restore-keys: runtime-downloads-v1-
+
+      - name: Build the runtime
+        run: |
+          flavor="${{ inputs.flavor || 'arm64' }}"
+          case "$flavor" in
+            arm64) abi=arm64-v8a ;;
+            x64) abi=x86_64 ;;
+            *) echo "unknown flavor: $flavor" >&2; exit 1 ;;
+          esac
+          bash runtime/build-runtime.sh "$abi"
+          python3 -I tooling/check_runtime_bundle.py "$flavor"
+
+      - name: Save the runtime download cache
+        if: steps.runtime-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: runtime/.cache
+          key: ${{ steps.runtime-cache.outputs.cache-primary-key }}
+
+      - name: Flutter dependencies
+        working-directory: app
+        run: |
+          flutter pub get --enforce-lockfile
+          printf 'sdk.dir=%s\nflutter.sdk=%s\n' "$ANDROID_HOME" "$FLUTTER_ROOT" > android/local.properties
+
+      - name: Materialize the signing key
+        id: signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${KEYSTORE_BASE64:-}" ]; then
+            echo "No ANDROID_KEYSTORE_BASE64 secret; the release APK will be debug-signed."
+            echo "signed=debug" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          : "${STORE_PASSWORD:?missing ANDROID_KEYSTORE_PASSWORD}"
+          : "${KEY_ALIAS:?missing ANDROID_KEY_ALIAS}"
+          : "${KEY_PASSWORD:?missing ANDROID_KEY_PASSWORD}"
+          store="$RUNNER_TEMP/release.jks"
+          umask 077
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$store"
+          cat > app/android/key.properties <<EOF
+          storeFile=$store
+          storePassword=$STORE_PASSWORD
+          keyAlias=$KEY_ALIAS
+          keyPassword=$KEY_PASSWORD
+          EOF
+          umask 022
+          echo "signed=release" >> "$GITHUB_OUTPUT"
+
+      - name: Build the APK
+        env:
+          FLAVOR: ${{ inputs.flavor || 'arm64' }}
+          VERSION_NAME: ${{ inputs.version }}
+          DSH_BETA_TOKEN_FILE: ''
+        run: |
+          args=(--no-companion)
+          if [ -n "$VERSION_NAME" ]; then
+            args+=(--build-name "${VERSION_NAME#v}")
+          fi
+          bash tooling/build-apk.sh "${args[@]}" -f "$FLAVOR"
+
+      - name: Remove the signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.jks" app/android/key.properties
+
+      - name: Name the artifacts
+        id: assets
+        env:
+          FLAVOR: ${{ inputs.flavor || 'arm64' }}
+          VERSION_NAME: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          version="${VERSION_NAME#v}"
+          if [ -z "$version" ]; then
+            version=$(sed -n 's/^version:[[:space:]]*\([^+[:space:]]*\).*/\1/p' app/pubspec.yaml)
+          fi
+          out=app/build/app/outputs/flutter-apk
+          apk="dsh-go-$version-$FLAVOR.apk"
+          mv "$out/app-$FLAVOR-release.apk" "$out/$apk"
+          (cd "$out" && sha256sum "$apk" > SHA256SUMS)
+          {
+            echo "version=$version"
+            echo "apk=$apk"
+            echo "out=$out"
+          } >> "$GITHUB_OUTPUT"
+          cat "$out/SHA256SUMS"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: apk-${{ steps.assets.outputs.version }}-${{ inputs.flavor || 'arm64' }}
+          path: |
+            ${{ steps.assets.outputs.out }}/${{ steps.assets.outputs.apk }}
+            ${{ steps.assets.outputs.out }}/SHA256SUMS
+          retention-days: 14
+          if-no-files-found: error
