@@ -90,6 +90,15 @@ class ChrootLaunchTest {
 
     @Test fun unavailableWhenNoSuBinaryIsExecutable() {
         assertEquals(ChrootLaunch.NOT_ROOTED, ChrootLaunch.unavailable("/no/such/su"))
-        assertEquals(null, ChrootLaunch.unavailable("/system/bin/sh"))
+        // A non-executable file is not a usable su either.
+        val plain = kotlin.io.path.createTempFile("not-su", ".txt").toFile()
+        try {
+            assertEquals(ChrootLaunch.NOT_ROOTED, ChrootLaunch.unavailable(plain.absolutePath))
+            // An executable file at the given path is accepted (the grant happens at launch).
+            plain.setExecutable(true)
+            assertEquals(null, ChrootLaunch.unavailable(plain.absolutePath))
+        } finally {
+            plain.delete()
+        }
     }
 }
