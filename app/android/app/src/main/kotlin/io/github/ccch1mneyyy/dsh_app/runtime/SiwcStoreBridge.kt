@@ -9,6 +9,7 @@ import android.security.keystore.KeyProperties
 import android.system.Os
 import android.system.OsConstants
 import android.util.AtomicFile
+import io.github.ccch1mneyyy.dsh_app.phone.peerAdmitted
 import java.io.DataInputStream
 import java.io.File
 import java.io.FileNotFoundException
@@ -25,7 +26,7 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 import kotlin.concurrent.thread
 
-/** One request per connection, same UID only, with no TCP fallback. See siwc/store.mjs. */
+/** One request per connection, same UID (or uid 0 for a kernel chroot launch), with no TCP fallback. See siwc/store.mjs. */
 internal class SiwcStoreBridge private constructor(
     private val directory: File,
     private val address: String,
@@ -33,6 +34,8 @@ internal class SiwcStoreBridge private constructor(
 ) : AutoCloseable {
     private val server = LocalServerSocket(address)
     @Volatile private var closed = false
+    /** Kernel chroot runs the guest as uid 0; the secret and HMAC challenge still authenticate it. */
+    @Volatile var allowRootPeer = false
     private var active: LocalSocket? = null
 
     // DshProcess redacts this environment variable (SECRET_KEY). It contains no OAuth data.
@@ -86,7 +89,7 @@ internal class SiwcStoreBridge private constructor(
     }
 
     private fun handle(socket: LocalSocket) {
-        if (socket.peerCredentials.uid != Process.myUid()) return
+        if (!peerAdmitted(socket.peerCredentials.uid, Process.myUid(), allowRootPeer)) return
         socket.soTimeout = 2_000
         val input = DataInputStream(socket.inputStream)
         val output = socket.outputStream

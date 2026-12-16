@@ -92,7 +92,7 @@ class DshProcess(
      * [binds] are extra proot `-b host:guest` mounts, inserted before the guest command.
      * [safe] boots the rescue profile instead of `web` (see [SafeMode.profileArg]).
      */
-    fun start(guestEnv: Map<String, String>, binds: List<String> = emptyList(), safe: Boolean = false, phone: Boolean = false, directEngine: Boolean = false, directFailed: Boolean = false, searchOverlay: Boolean = false, authOverlay: Boolean = false, speechOverlay: Boolean = false, tawcEngine: Boolean = false, tawcFailed: Boolean = false, chrootEngine: Boolean = false, chrootFailed: Boolean = false, onLaunchMethod: ((Boolean) -> Unit)? = null) {
+    fun start(guestEnv: Map<String, String>, binds: List<String> = emptyList(), safe: Boolean = false, phone: Boolean = false, directEngine: Boolean = false, directFailed: Boolean = false, searchOverlay: Boolean = false, authOverlay: Boolean = false, speechOverlay: Boolean = false, tawcEngine: Boolean = false, tawcFailed: Boolean = false, chrootEngine: Boolean = false, chrootFailed: Boolean = false, chownRootFiles: Boolean = false, onLaunchMethod: ((Boolean) -> Unit)? = null, onExecutionMode: ((String) -> Unit)? = null) {
         check(process == null) { "already started" }
         // chroot wins over tawcroot and Direct when it is on; safe mode never uses it.
         val chrootWanted = chrootEngine && !safe
@@ -200,13 +200,18 @@ class DshProcess(
         // its assignments. `binds` (phone storage / sdcard, /storage) are folded into the
         // script by ChrootLaunch. A pid file left by a previous run means the root shell
         // outlived the app process; clean it up before starting a new container.
-        if (chroot && ChrootLaunch.pidFile(rootfs.canonicalPath).isFile) {
-            runCatching {
-                ProcessBuilder(listOf("su", "-c", ChrootLaunch.stopScript(rootfs.canonicalPath, AndroidProcess.myUid())))
-                    .redirectErrorStream(true).start()
-                    .let { killer -> killer.inputStream.use { it.readBytes() }; killer.waitFor() }
+        if ((chroot || chownRootFiles) && ChrootLaunch.pidFile(rootfs.canonicalPath).isFile) {
+            // A stale pid file means a root chroot container outlived the app process: stop
+            // it and hand its root-owned files back. Only when chroot is (or was) in use, so a
+            // device without a root grant never gets a surprise su prompt from PRoot starts.
+            if (ChrootLaunch.unavailable() == null) {
+                runCatching {
+                    ProcessBuilder(listOf("su", "-c", ChrootLaunch.stopScript(rootfs.canonicalPath, AndroidProcess.myUid())))
+                        .redirectErrorStream(true).start()
+                        .let { killer -> killer.inputStream.use { it.readBytes() }; killer.waitFor() }
+                }
+                listener.onLog("[dsh-app] chroot: cleaned up a stale container from a previous run", "system")
             }
-            listener.onLog("[dsh-app] chroot: cleaned up a stale container from a previous run", "system")
         }
         val chrootPlan = if (!chroot) null else try {
             ChrootLaunch.prepare(rootfs.canonicalPath, argv, env.toMap())
@@ -235,6 +240,16 @@ class DshProcess(
             builder.command(chrootPlan.argv).directory(context.filesDir)
             env.clear()
             env.putAll(chrootPlan.environment)
+        }
+        if (!chroot && chownRootFiles && ChrootLaunch.hasRootFiles(rootfs.canonicalPath)) {
+            // An earlier chroot launch may have left root-owned files; PRoot/Direct/tawcroot
+            // run as the app uid and cannot write them. Hand them back before spawning.
+            if (ChrootLaunch.unavailable() == null) runCatching {
+                ProcessBuilder(listOf("su", "-c", ChrootLaunch.chownScript(rootfs.canonicalPath, AndroidProcess.myUid())))
+                    .redirectErrorStream(true).start()
+                    .let { killer -> killer.inputStream.use { it.readBytes() }; killer.waitFor() }
+            }
+            listener.onLog("[dsh-app] chroot: handed root-owned guest files back to the app", "system")
         }
         if (direct && chrootPlan == null) {
             val plan = DirectLaunch.prepare(rootfs, manifest.abi, argv, env.toMap())
@@ -265,6 +280,7 @@ class DshProcess(
             return
         }
         onLaunchMethod?.invoke(direct)
+        onExecutionMode?.invoke(if (chroot) "chroot" else if (tawc) "tawcroot" else if (direct) "direct" else "proot")
         if (tawcPlan != null) tawcLaunchAttempted = true
         val p = builder.start()
         process = p

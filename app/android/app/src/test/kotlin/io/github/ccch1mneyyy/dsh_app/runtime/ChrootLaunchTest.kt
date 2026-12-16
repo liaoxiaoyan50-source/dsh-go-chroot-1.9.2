@@ -83,9 +83,28 @@ class ChrootLaunchTest {
         assertTrue(script.contains("kill_tree"))
         assertTrue(script.contains("kill -KILL"))
         assertTrue(script.contains("read -r SHELL_PID DSH_PID"))
-        // Files written as root are handed back to the app uid for a later PRoot launch.
-        assertTrue(script.contains("chown -R 10344:10344"))
-        assertTrue(script.contains("\"\$ROOT/root/.dsh\""))
+        // Every root-owned file anywhere in the rootfs is handed back to the app uid for a later PRoot launch.
+        assertTrue(script.contains("find \"\$ROOT\" -user 0 -exec chown -h 10344:10344 {} +"))
+        assertFalse(script.contains("chown -R"))
+    }
+
+    @Test fun chownScriptHandsEveryRootOwnedEntryBack() {
+        val script = ChrootLaunch.chownScript(root, 10344)
+        assertTrue(script.contains("ROOT='$root'"))
+        assertTrue(script.contains("find \"\$ROOT\" -user 0 -exec chown -h 10344:10344 {} +"))
+        assertTrue(script.contains("[ -d \"\$ROOT\" ] || exit 0"))
+    }
+
+    @Test fun hasRootFilesUsesFindOutput() {
+        val fake = kotlin.io.path.createTempFile("find", ".sh").toFile()
+        fake.writeText("#!/bin/sh\necho \"\$1/root-owned\"\n")
+        fake.setExecutable(true)
+        try {
+            assertTrue(ChrootLaunch.hasRootFiles("/tmp/rootfs", fake.absolutePath))
+        } finally {
+            fake.delete()
+        }
+        assertFalse(ChrootLaunch.hasRootFiles("/tmp/rootfs", "/no/such/find"))
     }
 
     @Test fun unavailableWhenNoSuBinaryIsExecutable() {

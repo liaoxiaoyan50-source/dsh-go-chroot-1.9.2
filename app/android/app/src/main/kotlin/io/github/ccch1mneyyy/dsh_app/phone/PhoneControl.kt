@@ -687,6 +687,11 @@ class PhoneControl private constructor(private val app: Context) : PhoneEnv, Con
 
     val bridgeListening: Boolean get() = bridge.listening
 
+    /** Kernel chroot runs the guest as uid 0; only that launch may admit root peers. */
+    fun setRootPeerAllowed(allowed: Boolean) {
+        bridge.allowRootPeer = allowed
+    }
+
     internal fun companionPhoneEpoch(): Long = companionRunEpoch
 
     /** Dart: her full-mode sessions on this engine, replaced whole; empty while she is on another host. */

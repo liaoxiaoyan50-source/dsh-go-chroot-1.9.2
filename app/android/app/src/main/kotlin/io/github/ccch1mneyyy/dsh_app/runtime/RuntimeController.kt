@@ -816,13 +816,28 @@ class RuntimeController private constructor(private val app: Context) : DshProce
                 val chroot = chrootEngine()
                 p.start(env, if (storage) PhoneStorage.binds() else emptyList(), safe, phone, direct.requested, direct.failed, searchOverlay, authOverlay, speechOverlay,
                     tawcEngine = tawc.saved == true, tawcFailed = tawc.failed,
-                    chrootEngine = chroot.saved == true, chrootFailed = chroot.failed) { actualDirect ->
-                    // SafeMode.prepare writes its own briefing; leave the original home untouched.
-                    if (!safe) GuestSetup.writeAgentsMd(
-                        installer.rootfs, storage, phone && PhoneControl.switchedOn(app), pendingVisualReplies, actualDirect,
-                        nativeLocale = if (AppStrings.isEnglish(app)) "en" else "zh-CN",
-                    )
-                }
+                    chrootEngine = chroot.saved == true, chrootFailed = chroot.failed,
+                    chownRootFiles = prefs.getBoolean(K_CHROOT_ROOT_FILES, false),
+                    onLaunchMethod = { actualDirect ->
+                        // SafeMode.prepare writes its own briefing; leave the original home untouched.
+                        if (!safe) GuestSetup.writeAgentsMd(
+                            installer.rootfs, storage, phone && PhoneControl.switchedOn(app), pendingVisualReplies, actualDirect,
+                            nativeLocale = if (AppStrings.isEnglish(app)) "en" else "zh-CN",
+                        )
+                    },
+                    onExecutionMode = { mode ->
+                        // Kernel chroot runs the guest as real root; its bridges admit uid 0 only for this launch.
+                        val root = mode == "chroot"
+                        PhoneControl.get(app).setRootPeerAllowed(root)
+                        launchStore?.allowRootPeer = root
+                        // A non-chroot launch already ran the chown above when this was set; clear it.
+                        if (root) {
+                            prefs.edit().putBoolean(K_CHROOT_ROOT_FILES, true).apply()
+                        } else if (prefs.getBoolean(K_CHROOT_ROOT_FILES, false)) {
+                            prefs.edit().putBoolean(K_CHROOT_ROOT_FILES, false).apply()
+                        }
+                    },
+                )
                 if (phone) PhoneControl.get(app).launched(p.phoneMounted)
             } catch (e: Throwable) {
                 siwcStore?.close()
@@ -1360,6 +1375,7 @@ class RuntimeController private constructor(private val app: Context) : DshProce
 
     @Synchronized override fun onExit(source: DshProcess, code: Int, expected: Boolean) {
         if (source !== process) return
+        PhoneControl.get(app).setRootPeerAllowed(false)
         try {
             if (source.startupError != null) source.launchDiagnostics.failed("startFailed")
             else if (!expected && stopGen < runGen) source.launchDiagnostics.failed("exit:$code")
@@ -1521,6 +1537,8 @@ class RuntimeController private constructor(private val app: Context) : DshProce
         /** Runtime version tawcroot failed to start DSH with. */
         private const val K_TAWC_FAILED = "tawcEngineFailedRuntime"
         private const val K_CHROOT_ENGINE = "chrootEngine"
+        /** A chroot run may have left root-owned files in the rootfs; hand them back before a non-chroot launch. */
+        private const val K_CHROOT_ROOT_FILES = "chrootRootFiles"
         /** Runtime version chroot failed to start DSH with. */
         private const val K_CHROOT_FAILED = "chrootEngineFailedRuntime"
         private const val MAIN_FAILURE_LOG = "failure-normal.log"

@@ -166,9 +166,9 @@ object ChrootLaunch {
      * shell wrote and kills the shell's whole process tree (the kernel then drops the
      * private mount namespace, unmounting everything). Also used by [DshProcess.stop].
      *
-     * chroot runs as uid 0, so files it wrote in the guest (DSH home, tmp) become
-     * root-owned; they are handed back to [uid] so a later PRoot launch (app uid) can
-     * still read and write them.
+     * chroot runs as uid 0, so files it wrote in the guest (DSH home, tmp, pnpm store,
+     * Python caches, ...) become root-owned; every root-owned entry under the rootfs is
+     * handed back to [uid] so a later PRoot launch (app uid) can still read and write them.
      */
     fun stopScript(rootfs: String, uid: Int): String {
         val canonical = rootfs.trimEnd('/')
@@ -187,10 +187,39 @@ object ChrootLaunch {
             append("kill_tree() { for c in \$(ps -o PID= -P \"\$1\" 2>/dev/null); do kill_tree \"\$c\"; done; kill -KILL \"\$1\" 2>/dev/null || true; }; ")
             append("if [ -n \"\${DSH_PID:-}\" ] && grep -qaF 'dsh --profile' \"/proc/\$DSH_PID/cmdline\" 2>/dev/null; then kill -KILL \"\$DSH_PID\" 2>/dev/null || true; fi; ")
             append("kill_tree \"\$SHELL_PID\"; fi; fi; ")
-            append("for d in \"\$ROOT/root/.dsh\" \"\$ROOT/tmp\" \"\$ROOT/root/.cache\"; do ")
-            append("[ -d \"\$d\" ] && chown -R ").append(uid).append(":").append(uid).append(" \"\$d\" 2>/dev/null || true; done; ")
+            append("find \"\$ROOT\" -user 0 -exec chown -h ").append(uid).append(":").append(uid).append(" {} + 2>/dev/null || true; ")
             append("true")
         }
+    }
+
+    /**
+     * Hands every root-owned file in the rootfs back to [uid], including ones a crashed or
+     * failed chroot start left behind. Used before a non-chroot launch when root files remain.
+     */
+    fun chownScript(rootfs: String, uid: Int): String {
+        val canonical = rootfs.trimEnd('/')
+        return buildString {
+            append("set -eu; ")
+            append("ROOT=").append(shellQuote(canonical)).append("; ")
+            append("[ -d \"\$ROOT\" ] || exit 0; ")
+            append("find \"\$ROOT\" -user 0 -exec chown -h ").append(uid).append(":").append(uid).append(" {} + 2>/dev/null || true; ")
+            append("true")
+        }
+    }
+
+    /**
+     * Kernel chroot runs the guest as uid 0, so files it wrote are root-owned. This cheap
+     * pre-launch probe reports whether any such entry remains (the app uid can stat ownership).
+     */
+    fun hasRootFiles(rootfs: String, findBinary: String = "/system/bin/find"): Boolean {
+        if (!File(findBinary).canExecute()) return false
+        return runCatching {
+            val p = ProcessBuilder(findBinary, rootfs.trimEnd('/'), "-user", "0", "-print", "-quit")
+                .redirectErrorStream(true).start()
+            val out = p.inputStream.bufferedReader().use { it.readText() }
+            p.waitFor()
+            out.isNotBlank()
+        }.getOrDefault(false)
     }
 
     /**

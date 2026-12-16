@@ -28,7 +28,8 @@ import kotlin.concurrent.thread
  * connects to. proot passes abstract addresses through untranslated (filesystem socket paths are
  * rewritten into the rootfs and may exceed sun_path), so a Node process inside proot reaches it.
  *
- * Every connection must come from this app's uid (SO_PEERCRED) and start with a hello line
+ * Every connection must come from this app's uid (SO_PEERCRED), or from uid 0 while
+ * [allowRootPeer] is set for a kernel chroot launch, and start with a hello line
  * carrying this launch's token; then it is MCP over newline-delimited JSON-RPC, served by
  * [McpServer]. A per-launch random socket name keeps other apps from squatting it.
  *
@@ -50,6 +51,8 @@ class PhoneBridge(
 ) {
     class EndWork(val reply: String, val finish: () -> Unit)
     @Volatile private var running = false
+    /** Only the kernel chroot launch runs the guest as uid 0; set by RuntimeController before spawn. */
+    @Volatile var allowRootPeer = false
     private var local: LocalServerSocket? = null
     private var tcp: ServerSocket? = null
     private val open = Collections.synchronizedSet(HashSet<Closeable>())
@@ -125,6 +128,7 @@ class PhoneBridge(
 
     @Synchronized
     fun stop() {
+        allowRootPeer = false
         if (!running && local == null && tcp == null) return
         running = false
         endpoint = null
@@ -161,7 +165,7 @@ class PhoneBridge(
             } catch (_: Exception) {
                 -1
             }
-            if (uid != Process.myUid()) {
+            if (!peerAdmitted(uid, Process.myUid(), allowRootPeer)) {
                 log("[dsh-app] phone bridge: refused a connection from uid $uid")
                 runCatching { sock.close() }
                 continue
@@ -183,7 +187,7 @@ class PhoneBridge(
                 return
             }
             val uid = loopbackPeerUid(sock.port, s.localPort)
-            if (uid != null && uid != Process.myUid()) {
+            if (uid != null && !peerAdmitted(uid, Process.myUid(), allowRootPeer)) {
                 log("[dsh-app] phone bridge: refused a tcp connection from uid $uid")
                 runCatching { sock.close() }
                 continue
