@@ -14,6 +14,10 @@
 </p>
 
 <p align="center">
+  <b>本仓库是 <a href="https://github.com/ccch1mneyyy/dsh-go">dsh-go</a> 1.9.2 的 fork</b>，新增可选的内核 chroot 启动方式（仅 Root，默认关闭；上游 iOS / HarmonyOS 代码保持原样）。
+</p>
+
+<p align="center">
   <a href="https://github.com/ccch1mneyyy/dsh-go/releases/latest"><img alt="Android 8+" src="https://img.shields.io/badge/Android-8%2B-4B67B4?style=flat-square&logo=android&logoColor=white&labelColor=2B3245"></a>
   <a href="LICENSE"><img alt="许可证 AGPL-3.0" src="https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF%E8%AF%81-AGPL--3.0-4B67B4?style=flat-square&labelColor=2B3245"></a>
   <a href="https://forum.chimneys.ai"><img alt="论坛" src="https://img.shields.io/badge/%E8%AE%BA%E5%9D%9B-forum.chimneys.ai-4B67B4?style=flat-square&labelColor=2B3245"></a>
@@ -195,6 +199,17 @@ DSH Go 提供聊天界面、本机运行环境和远程连接，是基于 [DeepS
 
 本地引擎默认使用 PRoot 兼容启动。开发者选项中的直接启动默认关闭，开启后的兼容性和回退方式见[常见问题](docs/guide/zh/11-faq.md)。当前 Android 构建以 APK 侧载为目标，不是 Google Play 发布配置。
 
+## 内核 chroot 启动（Root，可选）
+
+本 fork 在原有三种本机启动方式（PRoot 兼容启动、tawcroot、直接启动）之外，新增第 4 种**内核 chroot（Root）**，默认关闭，只对已 Root 并授权 `su` 的设备生效。
+
+- **开启方式**：诊断页 → **开发者选项** → 打开**内核 chroot**。
+- **优先级**：chroot > tawcroot > 直接启动 > PRoot；chroot 启动失败会自动回退 PRoot 兼容启动，不算启动失败，也不会进入安全模式，原因会显示在诊断页。
+- **实现**：以真实 root 运行（`su` → `unshare -m --propagation private` → 内核 `chroot(2)` + 挂载 procfs、`rbind /dev`、`rbind /sys` 及 `/sdcard`、`/storage` 等），guest 环境变量清空后只传必要变量；停止时会杀掉 root 进程树、释放端口与挂载，并把 guest 内 root 属主的文件交还 App。
+- **范围**：仅 Android；iOS 与 HarmonyOS 代码与上游一致，未作修改。
+
+详细说明见[常见问题](docs/guide/zh/11-faq.md)。
+
 ## 数据与权限
 
 模型请求会发送给你配置的提供方。开启手机操控后，任务需要的屏幕文字可能发送给模型，支持看图的模型也可能收到截图；请先阅读 App 的权限说明。
@@ -292,6 +307,14 @@ DSH_BETA_TOKEN_FILE= bash tooling/build-apk.sh -f x64 --keep-daemon
 ```bash
 DSH_BETA_TOKEN_FILE= bash tooling/build-apk.sh --dry-run -f all
 ```
+
+### 在 GitHub Actions 上构建 APK
+
+没有本地 Linux x86_64 构建环境时，可在仓库的 **Actions → APK → Run workflow** 手动触发托管 runner 构建（`arm64` 或 `x64`）。工作流会先构建内置 runtime 与 `libtawcroot.so`，再运行 `tooling/build-apk.sh --no-companion`，产物在运行页面的 Artifacts 里（`apk-<版本>-<架构>`，含 `SHA256SUMS`）。
+
+- 仓库没有内置的授权 companion 包，因此云端构建不带它（`--no-companion`）。
+- 未配置签名密钥 secrets 时，release 包使用 debug 签名，不能覆盖签名不同的官方安装包；配置 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD` 四个 secrets 后会用你自己的发布密钥签名。
+- 该工作流只构建并上传 artifact，不创建 GitHub Release。
 
 ## 目录
 
