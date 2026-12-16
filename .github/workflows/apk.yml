@@ -84,6 +84,9 @@ jobs:
           yes | "$sdk/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk" --licenses >/dev/null || true
           "$sdk/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk" \
             "platforms;android-36" "build-tools;36.0.0" "ndk;$ndk"
+          # The hosted image exports ANDROID_NDK_HOME for its preinstalled NDK, which
+          # runtime/tawcroot/build.py prefers over <ANDROID_HOME>/ndk/<pinned>.
+          echo "ANDROID_NDK_HOME=$sdk/ndk/$ndk" >> "$GITHUB_ENV"
 
       - name: Use the official Gradle distribution
         run: |
