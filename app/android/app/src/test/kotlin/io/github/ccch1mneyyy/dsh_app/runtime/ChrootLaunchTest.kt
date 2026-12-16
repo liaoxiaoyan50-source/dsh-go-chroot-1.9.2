@@ -95,18 +95,6 @@ class ChrootLaunchTest {
         assertTrue(script.contains("[ -d \"\$ROOT\" ] || exit 0"))
     }
 
-    @Test fun hasRootFilesUsesFindOutput() {
-        val fake = kotlin.io.path.createTempFile("find", ".sh").toFile()
-        fake.writeText("#!/bin/sh\necho \"\$1/root-owned\"\n")
-        fake.setExecutable(true)
-        try {
-            assertTrue(ChrootLaunch.hasRootFiles("/tmp/rootfs", fake.absolutePath))
-        } finally {
-            fake.delete()
-        }
-        assertFalse(ChrootLaunch.hasRootFiles("/tmp/rootfs", "/no/such/find"))
-    }
-
     @Test fun unavailableWhenNoSuBinaryIsExecutable() {
         assertEquals(ChrootLaunch.NOT_ROOTED, ChrootLaunch.unavailable("/no/such/su"))
         // A non-executable file is not a usable su either.

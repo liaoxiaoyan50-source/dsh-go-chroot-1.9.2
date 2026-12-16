@@ -241,7 +241,7 @@ class DshProcess(
             env.clear()
             env.putAll(chrootPlan.environment)
         }
-        if (!chroot && chownRootFiles && ChrootLaunch.hasRootFiles(rootfs.canonicalPath)) {
+        if (!chroot && chownRootFiles && hasRootFiles(rootfs.canonicalPath)) {
             // An earlier chroot launch may have left root-owned files; PRoot/Direct/tawcroot
             // run as the app uid and cannot write them. Hand them back before spawning.
             if (ChrootLaunch.unavailable() == null) runCatching {
@@ -442,6 +442,21 @@ class DshProcess(
                 }
             }
         }
+    }
+
+    /**
+     * Cheap pre-launch probe for root-owned entries left by an earlier chroot run. Runs as the
+     * app uid (it only stats ownership) and stops at the first match.
+     */
+    private fun hasRootFiles(path: String): Boolean {
+        val tool = listOf("/system/bin/find", "/system/xbin/find").firstOrNull { File(it).canExecute() } ?: return false
+        return runCatching {
+            val p = ProcessBuilder(tool, path, "-user", "0", "-print", "-quit")
+                .redirectErrorStream(true).start()
+            val out = p.inputStream.bufferedReader().use { it.readText() }
+            p.waitFor()
+            out.isNotBlank()
+        }.getOrDefault(false)
     }
 
     private fun waitExit(p: Process, millis: Long): Boolean {

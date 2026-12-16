@@ -208,21 +208,6 @@ object ChrootLaunch {
     }
 
     /**
-     * Kernel chroot runs the guest as uid 0, so files it wrote are root-owned. This cheap
-     * pre-launch probe reports whether any such entry remains (the app uid can stat ownership).
-     */
-    fun hasRootFiles(rootfs: String, findBinary: String = "/system/bin/find"): Boolean {
-        if (!File(findBinary).canExecute()) return false
-        return runCatching {
-            val p = ProcessBuilder(findBinary, rootfs.trimEnd('/'), "-user", "0", "-print", "-quit")
-                .redirectErrorStream(true).start()
-            val out = p.inputStream.bufferedReader().use { it.readText() }
-            p.waitFor()
-            out.isNotBlank()
-        }.getOrDefault(false)
-    }
-
-    /**
      * Cheap availability probe: an executable `su` must exist. The grant itself happens at
      * launch. [suBinary] overrides the candidate list for tests.
      */
