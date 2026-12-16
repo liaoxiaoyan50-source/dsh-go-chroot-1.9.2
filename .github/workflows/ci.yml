@@ -543,6 +543,8 @@ jobs:
           # transient user scope exits before its bootstrap consumes the launch request
           # (LinuxScopeNotStartedError in direct-runtime-pty with Direct=true); the self-hosted
           # runner does not hit this. Skip that one test off the local runner; it still runs there.
+          # Use --test-skip-pattern (a negative --test-name-pattern would also match the unnamed
+          # root test, whose name matches every pattern, so nothing would be filtered).
           if [[ "$RUNNER_NAME" == dshgo-arch* ]]; then
             node --test --test-reporter=spec --test-reporter=junit \
               --test-reporter-destination=stdout --test-reporter-destination="$RUNNER_TEMP/companion-engine.xml" \
@@ -550,7 +552,7 @@ jobs:
           else
             node --test --test-reporter=spec --test-reporter=junit \
               --test-reporter-destination=stdout --test-reporter-destination="$RUNNER_TEMP/companion-engine.xml" \
-              --test-name-pattern='^(?!native PTY preserves argv and cwd with Direct=true$)' \
+              --test-skip-pattern='^native PTY preserves argv and cwd with Direct=true$' \
               runtime/tests/*.test.mjs app/tool/engine_auth/*.test.mjs
           fi
           node_headers="$(node -p 'require("node:path").resolve(require("node:path").dirname(process.execPath), "../include/node")')"
